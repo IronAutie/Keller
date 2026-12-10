@@ -39,10 +39,12 @@ Method, in the order applied:
      columns just outside them must be near-empty air.
 
 Usage:
-    from rectfind import find_dashed_rectangle
+    from rectfind import find_dashed_rectangle, crop_inside_rectangle
     box = find_dashed_rectangle(image)   # a PIL Image, a NumPy array,
                                          # an mss screenshot, or a path
+    tile = crop_inside_rectangle(image, box)   # the tile inside the frame
     python rectfind.py grab.png                  # prints the tuple
+    python rectfind.py grab.png tile.png         # also saves the crop
 
 Andrew Fine / Puff Creek. The finder is Muse's implementation work;
 the rectangle it finds is Andrew's design.
@@ -238,6 +240,114 @@ def _sides_testify(ink, t, b, left, right, h):
     return True
 
 
+def _to_array(image):
+    """The image argument as a NumPy array of its original pixels,
+    plus the kind to hand back: 'array', or 'pil' for everything else.
+    """
+    if isinstance(image, np.ndarray):
+        return image, "array"
+    if isinstance(image, Image.Image):
+        return np.asarray(image), "pil"
+    if hasattr(image, "rgb") and hasattr(image, "size"):
+        w, h = image.size
+        arr = np.frombuffer(image.rgb, dtype=np.uint8).reshape(h, w, 3)
+        return arr, "pil"
+    return np.asarray(Image.open(image)), "pil"
+
+
+def _line_pitch(ink, t, b, left):
+    """The text line pitch, measured from the side dots themselves.
+
+    The left side column carries one dot per line, so its ink falls
+    into one cluster per line; the median spacing of the cluster
+    centers is the pitch. Returns None when the clusters are too few
+    or too irregular to trust: a measured pitch or an honest failure,
+    never a guessed one.
+    """
+    col = ink[t:b + 1, max(left, 0):left + 2].any(axis=1)
+    centers = []
+    start = None
+    for i, v in enumerate(col):
+        if v and start is None:
+            start = i
+        if not v and start is not None:
+            centers.append((start + i - 1) / 2.0)
+            start = None
+    if start is not None:
+        centers.append((start + len(col) - 1) / 2.0)
+    if len(centers) < 20:
+        return None
+    spacings = np.diff(centers)
+    pitch = float(np.median(spacings))
+    if pitch <= 0 or float(np.std(spacings)) / pitch > 0.2:
+        return None
+    return pitch
+
+
+def crop_inside_rectangle(image, box=None):
+    """Crop to the tile inside the dashed rectangle.
+
+    The crop is the Keller Tile without its dotted frame: text lines
+    1 to 35 of the 37 (the frame rows are lines 0 and 36), glyph
+    seats 1 to 34 of the 36 (the frame seats are 0 and 35). What
+    remains is the ring, the header row, and the payload, in their
+    original pixels.
+
+    box is the (t, b, w, h) tuple from find_dashed_rectangle; omit
+    it and the rectangle is found first. The tuple carries no left
+    edge, so the left is re-measured from the top row's dash train,
+    and the line pitch is measured from the side dots. Returns the
+    cropped image in the same kind as the input (a NumPy array for
+    an array, a PIL Image otherwise), or None when the rectangle or
+    the line pitch cannot be verified.
+    """
+    if box is None:
+        box = find_dashed_rectangle(image)
+        if box is None:
+            return None
+    t, b, w, h = box
+    lum = _to_luminance(image)
+    ink = lum > INK_THRESHOLD
+
+    found = _dash_train(ink[t]) if t < ink.shape[0] else None
+    if found is None:
+        # The box's top row may sit a pixel off the dash row's heart;
+        # take the strongest row within a few pixels of t.
+        best = None
+        for y in range(max(0, t - 3), min(ink.shape[0], t + 4)):
+            f = _dash_train(ink[y])
+            if f is not None and (best is None or len(f[0]) > len(best[0])):
+                best = f
+        found = best
+    if found is None:
+        return None
+    runs, glyph_pitch = found
+    centers = [s + n / 2.0 for s, n in runs]
+    left = int(round(centers[0] - glyph_pitch / 2.0))
+    if abs((centers[-1] + glyph_pitch / 2.0) - (left + w)) > glyph_pitch:
+        return None
+
+    line_pitch = _line_pitch(ink, t, b, left)
+    if line_pitch is None:
+        return None
+
+    y0 = int(round(t + line_pitch))
+    y1 = int(round(t + 36 * line_pitch))
+    x0 = int(round(left + glyph_pitch))
+    x1 = int(round(left + 35 * glyph_pitch))
+    arr, kind = _to_array(image)
+    crop = arr[y0:y1, x0:x1]
+    if kind == "array":
+        return crop
+    return Image.fromarray(crop)
+
+
 if __name__ == "__main__":
     import sys
-    print(find_dashed_rectangle(sys.argv[1]))
+    box = find_dashed_rectangle(sys.argv[1])
+    print(box)
+    if len(sys.argv) > 2 and box is not None:
+        tile = crop_inside_rectangle(sys.argv[1], box)
+        if tile is not None:
+            tile.save(sys.argv[2])
+            print("saved", sys.argv[2], tile.size)
