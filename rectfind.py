@@ -40,8 +40,8 @@ Method, in the order applied:
 
 Usage:
     from rectfind import find_dashed_rectangle
-    box = find_dashed_rectangle("grab.png")      # or a PIL Image,
-                                                 # or a numpy array
+    box = find_dashed_rectangle(image)   # a PIL Image, a NumPy array,
+                                         # an mss screenshot, or a path
     python rectfind.py grab.png                  # prints the tuple
 
 Andrew Fine / Puff Creek. The finder is Muse's implementation work;
@@ -63,14 +63,27 @@ LINE_PITCH_RATIO = 1.38   # text line pitch / glyph pitch, measured on
                           # the bench at two zooms (1.40 and 1.37)
 
 
-def _to_luminance(source):
-    if isinstance(source, np.ndarray):
-        arr = source
+def _to_luminance(image):
+    """Reduce an image argument to a 2-D luminance array.
+
+    Accepts a NumPy array (H x W, or H x W x 3 or 4 in any channel
+    order; the mean of the first three channels is the same sum
+    however they are ordered), a PIL Image, an mss screenshot (which
+    carries its pixels in .rgb with its .size), or a path to an image
+    file, which is how the command line passes one in.
+    """
+    if isinstance(image, np.ndarray):
+        arr = image
         if arr.ndim == 3:
             arr = arr[..., :3].mean(axis=2)
         return arr
-    img = source if isinstance(source, Image.Image) else Image.open(source)
-    return np.asarray(img.convert("L"))
+    if isinstance(image, Image.Image):
+        return np.asarray(image.convert("L"))
+    if hasattr(image, "rgb") and hasattr(image, "size"):
+        w, h = image.size
+        arr = np.frombuffer(image.rgb, dtype=np.uint8).reshape(h, w, 3)
+        return arr.mean(axis=2)
+    return np.asarray(Image.open(image).convert("L"))
 
 
 def _runs(mask, min_len=2):
@@ -154,8 +167,8 @@ def _candidate_bands(ink, row_ink):
     return bands
 
 
-def find_dashed_rectangle(source):
-    lum = _to_luminance(source)
+def find_dashed_rectangle(image):
+    lum = _to_luminance(image)
     ink = lum > INK_THRESHOLD
     row_ink = ink.sum(axis=1)
     bands = _candidate_bands(ink, row_ink)
