@@ -4,12 +4,12 @@ The Keller Tile is framed by a dotted rectangle: one dot per glyph seat,
 two design pixels thick, centered on its edge. This routine locates that
 rectangle in a captured frame and returns its coordinates as a tuple
 
-    (t, b, w, h)
+    (t, l, r, b)
 
 t = top edge (first ink row of the top dot row)
+l = left edge (the corner seats' left edge)
+r = right edge (the corner seats' right edge)
 b = bottom edge (last ink row of the bottom dot row)
-w = width in pixels (right outer edge minus left outer edge)
-h = height in pixels (b minus t)
 
 Coordinates are the rectangle's outer edges as rendered, good to a pixel
 or so of antialiasing. Returns None when no rectangle passes the checks;
@@ -216,7 +216,7 @@ def find_dashed_rectangle(image):
             if not (RATIO_RANGE[0] <= h / w <= RATIO_RANGE[1]):
                 continue
             if _sides_testify(ink, t, b, left, right, h):
-                return (t, b, w, h)
+                return (t, left, right, b)
     return None
 
 
@@ -293,48 +293,31 @@ def crop_inside_rectangle(image, box=None):
     remains is the ring, the header row, and the payload, in their
     original pixels.
 
-    box is the (t, b, w, h) tuple from find_dashed_rectangle; omit
-    it and the rectangle is found first. The tuple carries no left
-    edge, so the left is re-measured from the top row's dash train,
-    and the line pitch is measured from the side dots. Returns the
-    cropped image in the same kind as the input (a NumPy array for
-    an array, a PIL Image otherwise), or None when the rectangle or
-    the line pitch cannot be verified.
+    box is the (t, l, r, b) tuple from find_dashed_rectangle; omit
+    it and the rectangle is found first. The glyph pitch is the
+    box's width over its 36 seats, and the line pitch is measured
+    from the side dots. Returns the cropped image in the same kind
+    as the input (a NumPy array for an array, a PIL Image
+    otherwise), or None when the rectangle or the line pitch cannot
+    be verified.
     """
     if box is None:
         box = find_dashed_rectangle(image)
         if box is None:
             return None
-    t, b, w, h = box
+    t, l, r, b = box
     lum = _to_luminance(image)
     ink = lum > INK_THRESHOLD
 
-    found = _dash_train(ink[t]) if t < ink.shape[0] else None
-    if found is None:
-        # The box's top row may sit a pixel off the dash row's heart;
-        # take the strongest row within a few pixels of t.
-        best = None
-        for y in range(max(0, t - 3), min(ink.shape[0], t + 4)):
-            f = _dash_train(ink[y])
-            if f is not None and (best is None or len(f[0]) > len(best[0])):
-                best = f
-        found = best
-    if found is None:
-        return None
-    runs, glyph_pitch = found
-    centers = [s + n / 2.0 for s, n in runs]
-    left = int(round(centers[0] - glyph_pitch / 2.0))
-    if abs((centers[-1] + glyph_pitch / 2.0) - (left + w)) > glyph_pitch:
-        return None
-
-    line_pitch = _line_pitch(ink, t, b, left)
+    glyph_pitch = (r - l) / 36.0
+    line_pitch = _line_pitch(ink, t, b, l)
     if line_pitch is None:
         return None
 
     y0 = int(round(t + line_pitch))
     y1 = int(round(t + 36 * line_pitch))
-    x0 = int(round(left + glyph_pitch))
-    x1 = int(round(left + 35 * glyph_pitch))
+    x0 = int(round(l + glyph_pitch))
+    x1 = int(round(l + 35 * glyph_pitch))
     arr, kind = _to_array(image)
     crop = arr[y0:y1, x0:x1]
     if kind == "array":

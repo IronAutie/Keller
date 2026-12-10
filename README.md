@@ -34,7 +34,7 @@ Design: Andrew Jonathan Fine. Implementation assistance: Muse.
   format: same size on the screen and in the machine.
 - **The reader** (this directory): `grabber.py` captures a frame from
   the screen; `rectfind.py` finds the dotted rectangle in a capture
-  and returns its coordinates as (t, b, w, h), or None when no
+  and returns its coordinates as (t, l, r, b), or None when no
   complete rectangle is in the frame. `console/calibration-frame.png`
   is the calibration frame the grabber was first proved against.
 
@@ -48,7 +48,7 @@ Design: Andrew Jonathan Fine. Implementation assistance: Muse.
   36 dashes on the top and bottom edges, no surplus, whole tile in
   one frame at 90 percent zoom.
 - `rectfind.py` verified on that capture: it returns
-  (161, 884, 515, 723), matching hand measurement, and returns None
+  (161, 561, 1076, 884), matching hand measurement, and returns None
   on captures with no rectangle and on captures where the rectangle
   is cut off.
 
