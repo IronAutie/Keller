@@ -230,8 +230,16 @@ def _sides_testify(ink, t, b, left, right, h):
     train and the height ratio.
     """
     span = slice(t, b + 1)
-    for col, outside in ((left, left - 3), (right - 1, right + 2)):
-        col_ink = ink[span, max(col, 0):col + 2].any(axis=1)
+    # A side bar is about a pixel wide and lands within a couple of
+    # pixels of the computed edge, on a phase the top row's dash
+    # train cannot pin down exactly, so each side is sampled across
+    # a four-column window straddling its edge.
+    for cols, outside in ((range(left - 1, left + 3), left - 3),
+                          (range(right - 3, right + 1), right + 2)):
+        cols = [c for c in cols if 0 <= c < ink.shape[1]]
+        if not cols:
+            return False
+        col_ink = ink[span][:, cols].any(axis=1)
         if not (0.15 <= col_ink.mean() <= 0.65):
             return False
         if 0 <= outside < ink.shape[1]:
@@ -264,7 +272,7 @@ def _line_pitch(ink, t, b, left):
     or too irregular to trust: a measured pitch or an honest failure,
     never a guessed one.
     """
-    col = ink[t:b + 1, max(left, 0):left + 2].any(axis=1)
+    col = ink[t:b + 1, max(left - 1, 0):left + 3].any(axis=1)
     centers = []
     start = None
     for i, v in enumerate(col):
