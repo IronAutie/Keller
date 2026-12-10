@@ -71,8 +71,8 @@ def _to_luminance(image):
     Accepts a NumPy array (H x W, or H x W x 3 or 4 in any channel
     order; the mean of the first three channels is the same sum
     however they are ordered), a PIL Image, an mss screenshot (which
-    carries its pixels in .rgb with its .size), or a path to an image
-    file, which is how the command line passes one in.
+    carries its pixels in .rgb with its .size), or a path to an
+    image file.
     """
     if isinstance(image, np.ndarray):
         arr = image
@@ -327,10 +327,11 @@ def crop_inside_rectangle(image, box=None):
 
 if __name__ == "__main__":
     import sys
-    box = find_dashed_rectangle(sys.argv[1])
+    image = Image.open(sys.argv[1])
+    box = find_dashed_rectangle(image)
     print(box)
     if len(sys.argv) > 2 and box is not None:
-        tile = crop_inside_rectangle(sys.argv[1], box)
+        tile = crop_inside_rectangle(image, box)
         if tile is not None:
             tile.save(sys.argv[2])
             print("saved", sys.argv[2], tile.size)
