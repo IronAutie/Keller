@@ -46,6 +46,12 @@ Usage:
     python rectfind.py grab.png                  # prints the tuple
     python rectfind.py grab.png tile.png         # also saves the crop
 
+The tile this finder knows is the 16 by 16 Keller Tile with the
+eight-glyph header (tile-011): twenty seats across and twenty-one
+lines tall inside its dotted frame. The finder was first built for
+the earlier 36-seat tile and redone for this format on 2026-12-09;
+the earlier version is in this repo's git history.
+
 Andrew Fine / Puff Creek. The finder is Muse's implementation work;
 the rectangle it finds is Andrew's design.
 """
@@ -54,15 +60,16 @@ import numpy as np
 from PIL import Image
 
 INK_THRESHOLD = 80      # luminance above this counts as ink
-MIN_ROW_INK = 150       # a dot row carries at least this many ink pixels
-MIN_SPAN = 300          # ... spread across at least this many columns
+MIN_ROW_INK = 90        # a dot row carries at least this many ink pixels
+MIN_SPAN = 200          # ... spread across at least this many columns
 THIN_RATIO = 0.35       # rows 4 px away must hold at most this fraction
-EXPECTED_DASHES = 36    # dot seats across the top (and bottom) edge
-DASH_TOLERANCE = 6      # accepted dash count is expected plus/minus this
+EXPECTED_DASHES = 20    # dot seats across the top (and bottom) edge
+DASH_TOLERANCE = 2      # accepted dash count is expected plus/minus this
+TILE_LINES = 21         # lines in the tile, dotted frame rows included
 PITCH_CV_MAX = 0.15     # dash pitch regularity (std / mean of spacings)
-RATIO_RANGE = (1.2, 1.7)  # tile height / width must land in here
+RATIO_RANGE = (1.15, 1.7)  # tile height / width must land in here
 LINE_PITCH_RATIO = 1.38   # text line pitch / glyph pitch, measured on
-                          # the bench at two zooms (1.40 and 1.37)
+                          # the bench at several zooms (1.37 to 1.40)
 
 
 def _to_luminance(image):
@@ -193,8 +200,7 @@ def find_dashed_rectangle(image):
         if w <= 0:
             continue
         t = top_band[0]
-        predicted_h = (EXPECTED_DASHES - 1) * LINE_PITCH_RATIO * pitch \
-            + pitch * LINE_PITCH_RATIO
+        predicted_h = (TILE_LINES - 1) * LINE_PITCH_RATIO * pitch
         # Bottom candidates: dash bands below, nearest the prediction first.
         bottoms = []
         for bottom_band, bottom_found in analyzed[ti + 1:]:
@@ -230,12 +236,16 @@ def _sides_testify(ink, t, b, left, right, h):
     train and the height ratio.
     """
     span = slice(t, b + 1)
-    # A side bar is about a pixel wide and lands within a couple of
+    # A side dot is about two pixels wide and lands within a few
     # pixels of the computed edge, on a phase the top row's dash
-    # train cannot pin down exactly, so each side is sampled across
-    # a four-column window straddling its edge.
-    for cols, outside in ((range(left - 1, left + 3), left - 3),
-                          (range(right - 3, right + 1), right + 2)):
+    # train cannot pin down exactly: on the old tile its ink sat two
+    # pixels inside the right edge, and on the 16 by 16 tile at
+    # 133 percent it rendered two to three pixels beyond it. Each
+    # side is therefore sampled across a six-column window
+    # straddling its edge, and the air column stands four pixels
+    # clear of it.
+    for cols, outside in ((range(left - 2, left + 4), left - 4),
+                          (range(right - 2, right + 4), right + 4)):
         cols = [c for c in cols if 0 <= c < ink.shape[1]]
         if not cols:
             return False
@@ -283,7 +293,7 @@ def _line_pitch(ink, t, b, left):
             start = None
     if start is not None:
         centers.append((start + len(col) - 1) / 2.0)
-    if len(centers) < 20:
+    if len(centers) < 18:
         return None
     spacings = np.diff(centers)
     pitch = float(np.median(spacings))
@@ -296,14 +306,14 @@ def crop_inside_rectangle(image, box=None):
     """Crop to the tile inside the dashed rectangle.
 
     The crop is the Keller Tile without its dotted frame: text lines
-    1 to 35 of the 37 (the frame rows are lines 0 and 36), glyph
-    seats 1 to 34 of the 36 (the frame seats are 0 and 35). What
-    remains is the ring, the header row, and the payload, in their
-    original pixels.
+    1 to 19 of the 21 (the frame rows are lines 0 and 20), glyph
+    seats 1 to 18 of the 20 (the frame seats are 0 and 19). What
+    remains is the ring, the header row, and the sixteen payload
+    rows, in their original pixels.
 
     box is the (t, l, r, b) tuple from find_dashed_rectangle; omit
     it and the rectangle is found first. The glyph pitch is the
-    box's width over its 36 seats, and the line pitch is measured
+    box's width over its 20 seats, and the line pitch is measured
     from the side dots. Returns the cropped image in the same kind
     as the input (a NumPy array for an array, a PIL Image
     otherwise), or None when the rectangle or the line pitch cannot
@@ -317,15 +327,15 @@ def crop_inside_rectangle(image, box=None):
     lum = _to_luminance(image)
     ink = lum > INK_THRESHOLD
 
-    glyph_pitch = (r - l) / 36.0
+    glyph_pitch = (r - l) / 20.0
     line_pitch = _line_pitch(ink, t, b, l)
     if line_pitch is None:
         return None
 
     y0 = int(round(t + line_pitch))
-    y1 = int(round(t + 36 * line_pitch))
+    y1 = int(round(t + 20 * line_pitch))
     x0 = int(round(l + glyph_pitch))
-    x1 = int(round(l + 35 * glyph_pitch))
+    x1 = int(round(l + 19 * glyph_pitch))
     arr, kind = _to_array(image)
     crop = arr[y0:y1, x0:x1]
     if kind == "array":

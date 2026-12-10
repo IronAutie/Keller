@@ -23,15 +23,21 @@ Design: Andrew Jonathan Fine. Implementation assistance: Muse.
   Built by `build_keller_serif.py`, checked glyph by glyph against
   the design bitmap by `verify_keller.py`: all test symbols exact.
 - **The Keller Tile** (`keller-font/keller-tile.txt`, and the numbered
-  specimens `tile-001.txt` to `tile-010.txt`): one framed tile of
-  2,070 bytes. A ring of all-ones glyphs (the bottom right corner is
-  the all-zero orientation key) carries a header row holding the full
-  22-byte Aldones descriptor (magic, checksum, sequence, Kiai, Kata,
-  slice, constant) and a 2,048-byte payload. Tile-010 adds the outer
-  dotted rectangle, one dot per glyph seat, two pixels wide, which is
-  the reader's crop signal. The Keller Tile is the out-of-wifi loading
-  path for the Aldones machine, and the Aldones tile adheres to this
-  format: same size on the screen and in the machine.
+  specimens `tile-001.txt` to `tile-011.txt`): a ring of all-ones
+  glyphs (the bottom right corner is the all-zero orientation key)
+  around a header row and a payload, inside an outer dotted
+  rectangle, one dot per glyph seat, two pixels wide, which is the
+  reader's crop signal. The first form (tile-010) is one framed tile
+  of 2,070 bytes: the header holds the full 22-byte Aldones
+  descriptor (magic, checksum, sequence, Kiai, Kata, slice,
+  constant) over a 2,048-byte payload. The current form (tile-011,
+  2026-12-09) is sized to the chat window, the channel's limiting
+  factor: 16 by 16 glyphs of payload (512 bytes) under a header of
+  eight glyphs (magic, checksum, sequence, and five seats unassigned
+  as yet), twenty seats across and twenty-one lines tall in the
+  frame, its unoccupied header seats padded with zero-valued glyphs.
+  The Keller Tile is the out-of-wifi loading path for the Aldones
+  machine.
 - **The reader** (this directory): `grabber.py` captures a frame from
   the screen; `rectfind.py` finds the dotted rectangle in a capture
   and returns its coordinates as (t, l, r, b), or None when no
@@ -51,6 +57,11 @@ Design: Andrew Jonathan Fine. Implementation assistance: Muse.
   (161, 561, 1076, 884), matching hand measurement, and returns None
   on captures with no rectangle and on captures where the rectangle
   is cut off.
+- Tile redesigned to 16 by 16 the same evening (tile-011), and
+  `rectfind.py` redone for it: verified on Andrew's 133 percent
+  capture of the new tile, returning (208, 325, 805, 891) with a
+  crop of 432 by 627, and None on the old-format captures. The
+  earlier finder is in this repo's git history.
 
 ## Provenance
 
