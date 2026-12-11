@@ -13,8 +13,10 @@
 //
 //   C6:      RDY
 //   Sender:  TILE <n>
+//   C6:      +             the header is accepted; send the payload
 //   Sender:  the payload, <n> characters, in lines of at most
 //            64 characters (newlines are framing, not counted)
+//   C6:      *             the whole packet is in; send the CRC
 //   Sender:  CRC <8 hex digits>
 //   C6:      OK            the CRC matched; the tile is accepted
 //            or ERR        bad header, or the CRC did not match;
@@ -32,7 +34,9 @@
 //
 //   RDY
 //   TILE 7
+//   +
 //   SGVsbG8
+//   *
 //   CRC 8FBC5D8B
 //   OK
 //   SENT
@@ -149,6 +153,7 @@ void loop() {
     Serial.println("RDY");
     return;
   }
+  Serial.println("+");
 
   // Payload: exactly n characters, newlines not counted.
   buffered = 0;
@@ -165,6 +170,7 @@ void loop() {
     buffer[buffered++] = (char)c;
     crc = crcUpdate(crc, (uint8_t)c);
   }
+  Serial.println("*");
   crc ^= 0xFFFFFFFFu;
 
   // Trailer: "CRC <8 hex digits>"; empty lines before it are
