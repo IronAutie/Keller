@@ -31,7 +31,11 @@ Method, in the order applied:
      on a regular pitch. The train is built greedily, so foreign ink
      on the same scanline is left out of the train instead of
      poisoning it. The pitch is measured from the row itself, so the
-     finder works at any zoom.
+     finder works at any zoom. The spacings alternate between the
+     within-cell dot gap and the between-cell gap, and the two are
+     not always near-equal (measured 2026-12-10 at a cell pitch of
+     11.5: gaps of 4 to 5 against 7 to 8), so regularity is judged
+     within each parity of the spacing sequence, never across it.
   4. Geometry. The run train spans the rim's dot columns: the first
      run's center is the first cell's left dot column, the last
      run's center is the last cell's right dot column, and the cell
@@ -156,11 +160,18 @@ def _dash_train(mask):
     Returns (runs, pitch) for the best train whose length is within
     RUN_TOLERANCE of EXPECTED_RUNS. Greedy extension from every
     possible starting run: a spacing joins the train while it stays
-    within 0.6 to 1.5 times the running median spacing, so one foreign
-    run cannot break or stretch the train. The rim's spacings
-    alternate between the within-cell dot gap and the between-cell
-    gap, which are near-equal as rendered; the regularity bound
-    allows that alternation.
+    within 0.6 to 1.5 times the running median of its own parity,
+    so one foreign run cannot break or stretch the train. The first
+    two spacings join unjudged: they establish the two parities,
+    and the gap kinds can differ by more than the corridor (4
+    against 8, measured on a rim row of the 2026-12-10 evening
+    grab), so judging the second spacing against the first would
+    kill the train at birth. The rim's
+    spacings alternate between the within-cell dot gap and the
+    between-cell gap; the two gaps take turns, so each is regular
+    only among its own kind, and the regularity tests below are
+    per-parity as well. The pitch returned is the mean spacing,
+    the representative dot pitch across both gaps.
     """
     runs = _runs(mask)
     best = None
@@ -169,8 +180,9 @@ def _dash_train(mask):
         spacings = []
         for j in range(i + 1, len(runs)):
             spacing = runs[j][0] - train[-1][0]
-            if spacings:
-                med = float(np.median(spacings))
+            if len(spacings) >= 2:
+                history = spacings[len(spacings) % 2::2]
+                med = float(np.median(history))
                 if not (0.6 * med <= spacing <= 1.5 * med):
                     break
             spacings.append(spacing)
@@ -185,9 +197,14 @@ def _dash_train(mask):
         return None
     if len(spacings) < 2:
         return None
-    pitch = float(np.median(spacings))
-    if pitch <= 0 or float(np.std(spacings)) / pitch > PITCH_CV_MAX:
+    pitch = float(np.mean(spacings))
+    if pitch <= 0:
         return None
+    for part in (spacings[0::2], spacings[1::2]):
+        if len(part) >= 2:
+            mean = float(np.mean(part))
+            if mean <= 0 or float(np.std(part)) / mean > PITCH_CV_MAX:
+                return None
     lengths = np.array([n for _, n in train], dtype=float)
     if lengths.std() / lengths.mean() > 0.35:
         return None
@@ -231,10 +248,13 @@ def find_dashed_rectangle(image):
 def _find_paired_rims(ink, row_ink):
     bands = _candidate_bands(ink, row_ink)
 
-    # Analyze each band once: the first row in or beside the band
-    # whose ink resolves into a run train, if any. The strongest row
-    # is tried first; a rim row sliced near a dot's edge can split
-    # its runs and fail, where the row beside it reads clean.
+    # Analyze each band once: the best run train among the rows in
+    # or beside the band, if any. The strongest row is tried first;
+    # a rim row sliced near a dot's edge can split its runs and
+    # fail, where the row beside it reads clean, and a row can also
+    # resolve only part of the rim (65 of 68 runs, measured on the
+    # 2026-12-10 evening grab, where the fuller row beside it read
+    # all 68), so the longest train wins, not the first.
     analyzed = []
     for band in bands:
         rows = sorted(range(max(0, band[0] - 1),
@@ -242,9 +262,10 @@ def _find_paired_rims(ink, row_ink):
                       key=lambda y: -row_ink[y])
         found = None
         for row in rows:
-            found = _dash_train(ink[row])
-            if found is not None:
-                break
+            train = _dash_train(ink[row])
+            if train is not None and (found is None
+                                      or len(train[0]) > len(found[0])):
+                found = train
         analyzed.append((band, found))
 
     for ti, (top_band, top_found) in enumerate(analyzed):
@@ -329,20 +350,31 @@ def _line_pitch(ink, y, x0, x1, direction):
     return best[0]
 
 
-def _train_near(lum, y, x0, x1):
-    """A dash train on one of the rows near a predicted rim row, at
-    whatever ladder threshold first makes the row resolve. Returns
-    (row, train, threshold) or None."""
+def _train_near(lum, y, first_center, pitch):
+    """The best dash train on the rows near a predicted rim row, at
+    whatever ladder threshold makes a row resolve. A train counts
+    only when its first run's center lands within half a dot pitch
+    of the anchor's, as in the paired search; among those, the
+    longest wins, since a row sliced near a dot's edge can resolve
+    only part of the rim. Returns (row, train, threshold) or None.
+    """
     thresholds = sorted(FALLBACK_THRESHOLDS,
                         key=lambda v: abs(v - INK_THRESHOLD))
+    best = None
     for row in range(y - 3, y + 4):
         if row < 0 or row >= lum.shape[0]:
             continue
         for threshold in thresholds:
             found = _dash_train(lum[row] > threshold)
-            if found is not None:
-                return row, found, threshold
-    return None
+            if found is None:
+                continue
+            runs, _ = found
+            center = runs[0][0] + runs[0][1] / 2.0
+            if abs(center - first_center) > pitch / 2.0:
+                continue
+            if best is None or len(runs) > len(best[1][0]):
+                best = (row, found, threshold)
+    return best
 
 
 def _find_one_rim(lum):
@@ -362,9 +394,18 @@ def _find_one_rim(lum):
         if xs.max() - xs.min() < MIN_SPAN:
             continue
         found = _dash_train(ink[y])
-        if found is not None:
-            anchors.append((int(row_ink[y]), y, found))
-    anchors.sort(reverse=True)
+        if found is None:
+            continue
+        # The row beside the anchor can carry the fuller train, as
+        # in the paired search: keep the longest of the three.
+        anchor_y = y
+        for beside in (y - 1, y + 1):
+            if 0 <= beside < ink.shape[0]:
+                train = _dash_train(ink[beside])
+                if train is not None and len(train[0]) > len(found[0]):
+                    found, anchor_y = train, beside
+        anchors.append((int(row_ink[y]), anchor_y, found))
+    anchors.sort(key=lambda anchor: -anchor[0])
     for _, ay, (runs, pitch) in anchors:
         centers = [s + n / 2.0 for s, n in runs]
         cell_pitch = (centers[-1] - centers[0] + pitch) / TILE_CELLS
@@ -380,16 +421,14 @@ def _find_one_rim(lum):
                 continue
             predicted = anchor_center \
                 + direction * (TILE_CELLS - 1) * line_pitch
-            got = _train_near(lum, int(round(predicted)), x0, x1)
+            got = _train_near(lum, int(round(predicted)),
+                              centers[0], pitch)
             if got is None:
                 continue
             other_y, (o_runs, o_pitch), threshold = got
             if abs(len(o_runs) - len(runs)) > 2:
                 continue
             if abs(o_pitch - pitch) > 0.1 * pitch:
-                continue
-            o_centers = [s + n / 2.0 for s, n in o_runs]
-            if abs(o_centers[0] - centers[0]) > pitch / 2.0:
                 continue
             other_center = _row_center(lum > threshold, other_y,
                                        x0, x1)
