@@ -44,6 +44,19 @@ Method, in the order applied:
   5. Side testimony. The predicted side dot columns must carry the
      rim's side dots (ink in a middle fraction of their height), and
      the columns just outside them must be near-empty air.
+  6. One-rim fallback. When no pair of rims passes, the tile may
+     still be found from a single good rim: a grab taken with the
+     tile scrolled to the top of the chat window has its top rim
+     faded by the page's scroll fade (measured 2026-12-10: the top
+     rim's dots peak at luminance 100, the bottom rim's at 209, in
+     the same grab). Rim rows are collected without the band test,
+     which foreign ink on a shared scanline poisons, and each is
+     tried as an anchor. The line pitch is measured from the
+     interior lines on the anchor's inner side, the far rim's row
+     is predicted from it, and that row is searched over a ladder
+     of thresholds until its ink resolves into a dash train
+     matching the anchor's. The geometry, ratio and side tests
+     then run exactly as in the paired search.
 
 Usage:
     from rectfind_braille import find_dashed_rectangle, \
@@ -59,7 +72,9 @@ one-cell dashed rim: thirty-four cells across and thirty-four lines
 tall, frame included. First built 2026-12-10 for the sample tile
 filled with the base64 lazy-brown-dog message, whose rim rows
 measured 68 runs each, spanning the full width, at a line pitch of
-21 pixels and a cell pitch of 10.24 in a 1920 by 1080 grab.
+21 pixels and a cell pitch of 10.24 in a 1920 by 1080 grab. The
+one-rim fallback was added the same day, for the grab that caught
+the tile under the chat window's scroll fade.
 
 Andrew Fine / Puff Creek. The finder is Muse's implementation work;
 the frame it finds is Andrew's design.
@@ -81,6 +96,19 @@ RUN_TOLERANCE = 6       # accepted run count is expected plus/minus this
 TILE_CELLS = 34         # cells across (and lines down), frame included
 PITCH_CV_MAX = 0.2      # run pitch regularity (std / mean of spacings)
 RATIO_RANGE = (1.8, 2.3)  # tile height / width must land in here
+FALLBACK_THRESHOLDS = range(35, 111, 5)
+                        # the one-rim fallback's threshold ladder,
+                        # scanned nearest the standard threshold
+                        # first; a faded rim row resolves only in
+                        # narrow windows (measured: 40 to 55 for a
+                        # rim peaking at 100, 65 to 105 for one
+                        # peaking at 209), so the ladder walks the
+                        # whole plausible range in steps of 5
+LINE_PITCH_LAGS = (12, 40)
+                        # autocorrelation lags for the line pitch:
+                        # the dot period (about 5) sits under 12, and
+                        # 40 covers line pitches to about twice the
+                        # measured 21
 
 
 def _to_luminance(image):
@@ -194,6 +222,13 @@ def find_dashed_rectangle(image):
     lum = _to_luminance(image)
     ink = lum > INK_THRESHOLD
     row_ink = ink.sum(axis=1)
+    box = _find_paired_rims(ink, row_ink)
+    if box is not None:
+        return box
+    return _find_one_rim(lum)
+
+
+def _find_paired_rims(ink, row_ink):
     bands = _candidate_bands(ink, row_ink)
 
     # Analyze each band once: the first row in or beside the band
@@ -255,6 +290,118 @@ def find_dashed_rectangle(image):
         for b, line_pitch in bottoms:
             h = b - t
             if not (RATIO_RANGE[0] <= h / w <= RATIO_RANGE[1]):
+                continue
+            if _sides_testify(ink, t, b, left, right, pitch):
+                return (t, left, right, b)
+    return None
+
+
+def _row_center(ink, y, x0, x1):
+    """The ink-weighted center of a rim dot row, over the rows
+    beside y, within the rim's span: the row itself can sit on a
+    dot's edge, so the band's weight decides."""
+    ys = list(range(max(0, y - 2), min(ink.shape[0], y + 3)))
+    weights = np.array([ink[yy, x0:x1].sum() for yy in ys],
+                       dtype=float)
+    if weights.sum() == 0:
+        return float(y)
+    return float((np.array(ys) * weights).sum() / weights.sum())
+
+
+def _line_pitch(ink, y, x0, x1, direction):
+    """The interior line pitch beside an anchor rim row, from the
+    autocorrelation of the row-ink profile over the rim's span.
+    The profile starts a few rows inside the anchor and runs
+    toward the tile's middle, whichever way that is."""
+    if direction > 0:
+        profile = ink[y + 3:y + 803, x0:x1].sum(axis=1)
+    else:
+        profile = ink[max(0, y - 802):y - 2, x0:x1].sum(axis=1)[::-1]
+    profile = profile.astype(float)
+    if len(profile) < 2 * LINE_PITCH_LAGS[1]:
+        return None
+    profile = profile - profile.mean()
+    best = None
+    for lag in range(LINE_PITCH_LAGS[0], LINE_PITCH_LAGS[1] + 1):
+        score = float((profile[:-lag] * profile[lag:]).sum())
+        if best is None or score > best[1]:
+            best = (lag, score)
+    return best[0]
+
+
+def _train_near(lum, y, x0, x1):
+    """A dash train on one of the rows near a predicted rim row, at
+    whatever ladder threshold first makes the row resolve. Returns
+    (row, train, threshold) or None."""
+    thresholds = sorted(FALLBACK_THRESHOLDS,
+                        key=lambda v: abs(v - INK_THRESHOLD))
+    for row in range(y - 3, y + 4):
+        if row < 0 or row >= lum.shape[0]:
+            continue
+        for threshold in thresholds:
+            found = _dash_train(lum[row] > threshold)
+            if found is not None:
+                return row, found, threshold
+    return None
+
+
+def _find_one_rim(lum):
+    """The one-rim fallback: find the frame from a single rim row
+    whose dash train resolves at the standard threshold, when the
+    paired search found nothing (the far rim may be faded past
+    that threshold, as in the scroll-fade grab)."""
+    ink = lum > INK_THRESHOLD
+    row_ink = ink.sum(axis=1)
+    anchors = []
+    for y in range(3, ink.shape[0] - 3):
+        if row_ink[y] < MIN_ROW_INK:
+            continue
+        if row_ink[y] < row_ink[y - 3:y + 4].max():
+            continue
+        xs = np.where(ink[y])[0]
+        if xs.max() - xs.min() < MIN_SPAN:
+            continue
+        found = _dash_train(ink[y])
+        if found is not None:
+            anchors.append((int(row_ink[y]), y, found))
+    anchors.sort(reverse=True)
+    for _, ay, (runs, pitch) in anchors:
+        centers = [s + n / 2.0 for s, n in runs]
+        cell_pitch = (centers[-1] - centers[0] + pitch) / TILE_CELLS
+        left = int(round(centers[0] - pitch / 2.0))
+        right = int(round(left + TILE_CELLS * cell_pitch))
+        if right - left <= 0:
+            continue
+        x0, x1 = int(centers[0]), int(centers[-1]) + 1
+        anchor_center = _row_center(ink, ay, x0, x1)
+        for direction in (1, -1):
+            line_pitch = _line_pitch(ink, ay, x0, x1, direction)
+            if line_pitch is None:
+                continue
+            predicted = anchor_center \
+                + direction * (TILE_CELLS - 1) * line_pitch
+            got = _train_near(lum, int(round(predicted)), x0, x1)
+            if got is None:
+                continue
+            other_y, (o_runs, o_pitch), threshold = got
+            if abs(len(o_runs) - len(runs)) > 2:
+                continue
+            if abs(o_pitch - pitch) > 0.1 * pitch:
+                continue
+            o_centers = [s + n / 2.0 for s, n in o_runs]
+            if abs(o_centers[0] - centers[0]) > pitch / 2.0:
+                continue
+            other_center = _row_center(lum > threshold, other_y,
+                                       x0, x1)
+            if direction > 0:
+                top_center, bottom_center = anchor_center, other_center
+            else:
+                top_center, bottom_center = other_center, anchor_center
+            line_pitch = (bottom_center - top_center) / (TILE_CELLS - 1)
+            t = int(round(top_center - 2.5 * pitch))
+            b = int(round(t + TILE_CELLS * line_pitch))
+            if not (RATIO_RANGE[0] <= (b - t) / (right - left)
+                    <= RATIO_RANGE[1]):
                 continue
             if _sides_testify(ink, t, b, left, right, pitch):
                 return (t, left, right, b)
