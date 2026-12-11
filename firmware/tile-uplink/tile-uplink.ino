@@ -48,6 +48,12 @@
 // SEND_GAP_MS between them, long enough for one transaction's
 // typing. The gap is a bench-tuned constant, not a constant of
 // nature: if characters go missing at the far end, lengthen it.
+// Every transaction is clocked at the full 128 bytes, the last
+// one padded with zeros: a short transfer sat uncompleted in
+// the slave at the bench on 2026-12-10 until a reset shook it
+// loose, so completion here is by fullness, never by a partial
+// count. The zeros type as nothing: the slave types only
+// payload bytes.
 //
 // SPI is mode 0 at 1 MHz, on the silkscreen pins: SCK D8, MISO
 // D9, MOSI D10, CS D3; grounds joined, and the S3's grounds
@@ -109,16 +115,21 @@ static String readLine() {
 }
 
 // Forward the buffer over SPI, a slave transaction at a time.
+// Every transaction is SEND_CHUNK bytes on the wire; the tail
+// of the last one is zeros, per the contract in the header.
 static void forwardOverSpi() {
+  static uint8_t frame[SEND_CHUNK];
   size_t sent = 0;
   while (sent < buffered) {
     size_t n = buffered - sent;
     if (n > SEND_CHUNK) {
       n = SEND_CHUNK;
     }
+    memset(frame, 0, SEND_CHUNK);
+    memcpy(frame, buffer + sent, n);
     SPI.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
     digitalWrite(SPI_CS_PIN, LOW);
-    SPI.transferBytes((uint8_t*)buffer + sent, nullptr, n);
+    SPI.transferBytes(frame, nullptr, SEND_CHUNK);
     digitalWrite(SPI_CS_PIN, HIGH);
     SPI.endTransaction();
     sent += n;

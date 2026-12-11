@@ -14,14 +14,26 @@
 //
 // Wiring (the board's silkscreen SPI pins): SCK on D8, MISO on
 // D9, MOSI on D10, CS on D3; grounds joined. The master clocks
-// in SPI mode 0 and chooses the transaction lengths; a
-// transaction here carries at most TRANS_BYTES bytes, and
-// TRANS_COUNT transactions are kept queued as the buffer
-// between the link and the typing.
+// in SPI mode 0. The pair's contract, settled at the bench on
+// 2026-12-10 after a short transfer sat uncompleted in this
+// board until a reset shook it loose: the master always clocks
+// a full TRANS_BYTES transaction, padding the tail of the last
+// one with zeros, so every transaction here completes by
+// fullness, never by a partial count. TRANS_COUNT transactions
+// are kept queued as the buffer between the link and the
+// typing.
 //
 // Bytes are typed as ASCII, the mapping USBHIDKeyboard.write()
 // provides (US layout), exactly as in keyboard-bridge.ino: the
-// base64 stream the pair exists to carry is all ASCII.
+// base64 stream the pair exists to carry is all ASCII. Two
+// typing disciplines guard the keyboard. Only payload bytes
+// are typed: the base64 alphabet and its '=' padding, the
+// closed set a stream may contain; anything else in a buffer
+// is not payload and never reaches the host. And a buffer is
+// zeroed before it is handed back to the driver, so a
+// transaction the driver returns twice types nothing the
+// second time: only fresh clocks from the master can put
+// payload back into it.
 //
 // Board selection is the Plus's own entry, XIAO_ESP32S3_PLUS,
 // with Flash Size "16MB" and PSRAM "OPI PSRAM". In the Arduino
@@ -58,11 +70,12 @@ void setup() {
   Keyboard.begin();
   USB.begin();
 
-  // DMA-capable buffers for the slave driver.
+  // DMA-capable buffers for the slave driver, zeroed at birth
+  // so no buffer ever starts life holding stale bytes.
   txBuf = (uint8_t*)heap_caps_calloc(TRANS_BYTES, 1,
                                      MALLOC_CAP_DMA);
   for (int i = 0; i < TRANS_COUNT; i++) {
-    rxBuf[i] = (uint8_t*)heap_caps_malloc(TRANS_BYTES,
+    rxBuf[i] = (uint8_t*)heap_caps_calloc(TRANS_BYTES, 1,
                                           MALLOC_CAP_DMA);
     memset(&trans[i], 0, sizeof(trans[i]));
     trans[i].length = TRANS_BYTES * 8;  // length is in bits
@@ -99,19 +112,37 @@ void setup() {
   }
 }
 
+// The closed set a base64 stream may contain, '=' padding
+// included. Any other byte is not payload.
+static bool isPayloadByte(uint8_t c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '+' || c == '/' ||
+         c == '=';
+}
+
 void loop() {
   // Poll for a completed transaction, no waiting in the call.
   spi_slave_transaction_t* done = nullptr;
   esp_err_t err = spi_slave_get_trans_result(SPI2_HOST, &done, 0);
   if (err == ESP_OK && done != nullptr) {
-    // Type what arrived, then hand the transaction back to the
-    // driver to be filled again.
+    // Type the payload the transaction carried, then zero its
+    // buffer and hand the transaction back to the driver to be
+    // filled again.
     uint8_t* buf = (uint8_t*)done->user;
     size_t n = done->trans_len / 8;     // trans_len is in bits
-    for (size_t i = 0; i < n; i++) {
-      Keyboard.write(buf[i]);
+    if (n > TRANS_BYTES) {
+      n = TRANS_BYTES;
     }
-    spi_slave_queue_trans(SPI2_HOST, done, portMAX_DELAY);
+    for (size_t i = 0; i < n; i++) {
+      if (isPayloadByte(buf[i])) {
+        Keyboard.write(buf[i]);
+      }
+    }
+    memset(buf, 0, TRANS_BYTES);
+    if (spi_slave_queue_trans(SPI2_HOST, done,
+                              portMAX_DELAY) != ESP_OK) {
+      delay(10);
+    }
   } else {
     // Nothing on SPI: wait 10 ms and look again.
     delay(10);
